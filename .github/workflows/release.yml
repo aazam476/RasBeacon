@@ -10,6 +10,15 @@
 #   name like v0.1.0, also creates that tag on the commit and publishes the
 #   release. Releases are always vMAJOR.MINOR.PATCH, nothing else.
 #
+# A run's artifacts, all named rasbeacon-<version>-<what>:
+#   -image-pi4-pi5, -image-pi3-zero2w  each image, with its package list
+#   -update                            the signed update file (Pi 4/5)
+#   -checksums                         SHA256SUMS and its signature
+# Jobs hand each other files through artifacts too: each image job leaves
+# its checksums (and the Pi 4/5 job its unsigned update bundle) in a
+# -to-sign-<board> artifact, which the last job deletes once signing has
+# worked. (A fork has no signing key: its runs make images only.)
+#
 # The image tool (rpi-image-gen) is pinned to an exact commit so builds are
 # repeatable. Update IMAGE_GEN_COMMIT deliberately and test the result.
 name: Release images
@@ -60,8 +69,8 @@ jobs:
       fail-fast: false
       matrix:
         target:
-          - { board: rpi64, name: rasbeacon, title: Pi 4 and Pi 5 }
-          - { board: rpi3, name: rasbeacon-pi3-zero2w, title: Pi Zero 2 W and Pi 3 }
+          - { board: rpi64, boards: pi4-pi5, title: Pi 4 and Pi 5 }
+          - { board: rpi3, boards: pi3-zero2w, title: Pi Zero 2 W and Pi 3 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -120,34 +129,28 @@ jobs:
           RASBEACON_KEEP_UPDATE_BUNDLE: "1"
         run: image/build.sh "$BOARD" "$VERSION"
 
+      # The image and its package list, as the release has them.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.target.name }}-${{ steps.version.outputs.version }}
-          # Everything but the update bundle, which is not for the release.
+          name: rasbeacon-${{ steps.version.outputs.version }}-image-${{ matrix.target.boards }}
           path: |
-            build/image/
-            !build/image/update-bundle.tar.zst
+            build/image/*.img.xz
+            build/image/*.packages.txt
+          if-no-files-found: error
           # Images are large; keep test builds for a week.
           retention-days: 7
 
-      # The checksums by themselves, for the sign job to sign into
-      # SHA256SUMS (a few lines, where the images are gigabytes).
+      # For the sign job: the checksums (a few lines, where the image is a
+      # gigabyte), to sign into SHA256SUMS, and the Pi 4/5 job's unsigned
+      # update bundle (without it the sign job fails, saying so). Deleted
+      # once signing has worked.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: checksums-${{ matrix.target.name }}-${{ steps.version.outputs.version }}
-          path: build/image/*.sha256
+          name: rasbeacon-${{ steps.version.outputs.version }}-to-sign-${{ matrix.target.boards }}
+          path: |
+            build/image/*.sha256
+            build/image/update-bundle.tar.zst
           if-no-files-found: error
-          retention-days: 1
-
-      # The update bundle goes to the sign job by itself (its name doesn't
-      # start with "rasbeacon-", so publish leaves it out).
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.target.board == 'rpi64'
-        with:
-          name: update-bundle-${{ steps.version.outputs.version }}
-          path: build/image/update-bundle.tar.zst
-          # Without it the sign job fails, which says so more clearly.
-          if-no-files-found: warn
           retention-days: 1
 
   sign:
@@ -173,11 +176,13 @@ jobs:
         if: steps.key.outputs.present == 'true'
         with:
           go-version-file: go.mod
+      # Both images' checksums, and the unsigned update bundle.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.key.outputs.present == 'true'
         with:
-          name: update-bundle-${{ needs.image.outputs.version }}
+          pattern: rasbeacon-${{ needs.image.outputs.version }}-to-sign-*
           path: dist
+          merge-multiple: true
       # Prints which public key in update-keys/ belongs to the signing key
       # ("Signing with the key of release.pub"), and fails if none does, or
       # if the image job kept no update bundle: no release goes out that
@@ -188,17 +193,11 @@ jobs:
           RASBEACON_UPDATE_SIGNING_KEY: ${{ secrets.RASBEACON_UPDATE_SIGNING_KEY }}
           VERSION: ${{ needs.image.outputs.version }}
         run: image/sign-update.sh dist "$VERSION"
-      # Both images' checksums, which with the update file's make
-      # SHA256SUMS: signed with the same key, so a download can be checked
-      # against the key in the repository (README.md, "Checking your
-      # download"). rbsign signs nothing but checksum lines, as an OpenSSH
-      # file signature, which can't pass for a signed update.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: steps.key.outputs.present == 'true'
-        with:
-          pattern: checksums-*-${{ needs.image.outputs.version }}
-          path: dist
-          merge-multiple: true
+      # Both images' checksums, with the update file's, make SHA256SUMS:
+      # signed with the same key, so a download can be checked against the
+      # key in the repository (README.md, "Checking your download"). rbsign
+      # signs nothing but checksum lines, as an OpenSSH file signature,
+      # which can't pass for a signed update.
       - name: Sign the checksums
         if: steps.key.outputs.present == 'true'
         env:
@@ -213,9 +212,43 @@ jobs:
         if: steps.key.outputs.present == 'true'
         with:
           name: rasbeacon-${{ needs.image.outputs.version }}-update
-          path: dist/
+          path: |
+            dist/*.rbupdate
+            dist/*.update.json
           if-no-files-found: error
           retention-days: 7
+      # Small, so a download can be checked without fetching the update.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.key.outputs.present == 'true'
+        with:
+          name: rasbeacon-${{ needs.image.outputs.version }}-checksums
+          path: |
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sig
+          if-no-files-found: error
+          retention-days: 7
+
+  # The hand-offs to the sign job are of no use once signing has worked
+  # (a failed sign job keeps them, for "Re-run failed jobs").
+  tidy:
+    name: Delete the hand-offs to the sign job
+    needs: [image, sign]
+    runs-on: ubuntu-24.04
+    permissions:
+      # To delete this run's artifacts; nothing else.
+      actions: write
+    steps:
+      - name: Delete the -to-sign- artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.image.outputs.version }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq ".artifacts[] | select(.name | startswith(\"rasbeacon-$VERSION-to-sign-\")) | .id" |
+            while read -r id; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+              echo "Deleted artifact $id"
+            done
 
   publish:
     name: Publish release
@@ -228,18 +261,25 @@ jobs:
       # To make the release and upload its files.
       contents: write
     steps:
-      # The two images' files, and the signed update file and SHA256SUMS
-      # (not the unsigned update bundle, whose artifact has another name).
+      # The two images with their package lists, the signed update file,
+      # and the signed SHA256SUMS.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: rasbeacon-*
+          pattern: rasbeacon-${{ needs.image.outputs.version }}-image-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rasbeacon-${{ needs.image.outputs.version }}-update
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rasbeacon-${{ needs.image.outputs.version }}-checksums
+          path: dist
       # The signed SHA256SUMS must list every file published, as it is.
       - name: Check the checksums
         working-directory: dist
         run: |
-          rm -f -- *.sha256
           sha256sum --strict -c SHA256SUMS
           for f in *.img.xz *.rbupdate *.update.json *.packages.txt; do
             if ! awk -v f="$f" '$2 == f { found = 1 } END { exit !found }' SHA256SUMS; then

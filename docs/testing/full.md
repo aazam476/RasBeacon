@@ -15,13 +15,13 @@ skip them freely. The report template at the end has one line per section.
 
 | For | What |
 |---|---|
-| Everything | A Pi (4 or 5 recommended), a USB Wi-Fi adapter, a microSD card, power, Raspberry Pi Imager. The newest images from GitHub (Actions → Release images → newest run → Artifacts): `rasbeacon-…` for a Pi 4 or 5, `rasbeacon-pi3-zero2w-…` for a Zero 2 W, 3B or 3B+. |
+| Everything | A Pi (4 or 5 recommended), a USB Wi-Fi adapter, a microSD card, power, Raspberry Pi Imager. The newest images from GitHub (Actions → Release images → newest run → Artifacts): `rasbeacon-<version>-image-pi4-pi5` for a Pi 4 or 5, `rasbeacon-<version>-image-pi3-zero2w` for a Zero 2 W, 3B or 3B+. |
 | Most sections | A phone (A), a second phone or tablet (B), a laptop. Your home router, an Ethernet cable, your home Wi-Fi password. |
 | Section 8 | A WireGuard `.conf` for RasBeacon ([server guide](../wireguard-server.md)); a second one for profiles if you can. |
 | Section 10 | A network with a login page (hotel, café, library, campus guest). |
 | Section 4.6 | Being near a WPA-Enterprise network you can log in to, such as eduroam ([guide](../wpa-enterprise.md)). |
 | Section 13 | A USB stick (exFAT) for Samba; an Argon ONE V2 case for a Pi 4, if you have one. |
-| Section 14 (Pi 4/5 only) | The `.rbupdate` file from a build **newer** than the image you flashed (same Artifacts download). |
+| Section 14 (Pi 4/5 only) | The `.rbupdate` file from a build **newer** than the image you flashed (its `rasbeacon-<version>-update` artifact). |
 | Optional | A USB power meter, `iperf3` on two computers, a push button and two jumper wires. |
 
 **Pi Zero 2 W, 3B or 3B+:** flash `rasbeacon-pi3-zero2w-…` instead, and skip
